@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Peiling – presentatiescherm</title>
+<style>
+  /* Huisstijl Digipunt: petrol #007A89, geel #F0C100, wit; donkere tekst #1E1E1E */
+  :root {
+    --bg: #ffffff;
+    --ink: #1E1E1E;
+    --muted: #4b5563;
+    --bar: #007A89;
+    --bar-bg: #e6eef0;
+    --ok: #15803d;
+    --closed: #6b7280;
+    --warn: #b91c1c;
+    --accent: #F0C100;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+    font-family: "Atkinson Hyperlegible", "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif; }
+  #black { position: fixed; inset: 0; background: #000; display: none; z-index: 10; }
+  #black.on { display: block; }
+  @media (prefers-reduced-motion: reduce) { .fill { transition: none !important; } }
+  #slide { height: 100vh; display: flex; flex-direction: column; padding: 3vh 4vw; }
+  header { display: flex; justify-content: space-between; align-items: center; font-size: 1.6vw; color: var(--muted); }
+  .pill { display: inline-block; padding: .3em .9em; border-radius: 999px; color: #fff; font-weight: 600; }
+  .pill.open { background: var(--ok); }
+  .pill.closed { background: var(--closed); }
+  #conn { font-size: 1.2vw; }
+  #conn::before { content: "●"; margin-right: .35em; color: var(--warn); }
+  #conn.on::before { color: var(--ok); }
+  main { flex: 1; display: grid; grid-template-columns: 1fr 30vw; gap: 4vw; align-items: start; margin-top: 2vh; }
+  #question { font-size: 3.4vw; line-height: 1.15; margin: 0 0 .4em; }
+  #kind { font-size: 1.6vw; color: var(--muted); margin: 0 0 2.5vh; }
+  .row { display: grid; grid-template-columns: minmax(8vw, 24vw) 1fr 9vw; align-items: center; gap: 1.2vw; margin: 1.6vh 0; }
+  .label { font-size: 2.1vw; font-weight: 600; line-height: 1.15; }
+  .label.emoji { font-size: 3.6vw; }
+  .track { height: 5.2vh; background: var(--bar-bg); border-radius: 1vh; overflow: hidden; }
+  .fill { height: 100%; width: 0; background: var(--bar); border-radius: 1vh;
+          transition: width .9s cubic-bezier(.2,.8,.2,1), background-color .4s; }
+  .value { font-size: 2vw; font-weight: 700; text-align: right; white-space: nowrap; }
+  .row.correct .fill { background: var(--ok); }
+  .row.correct .label::after { content: "  ✔"; color: var(--ok); }
+  .row.wrong { opacity: .45; }
+  #total { font-size: 2vw; margin-top: 2vh; color: var(--muted); }
+  #avg { font-size: 2.2vw; font-weight: 700; margin-top: 1vh; }
+  #join { text-align: center; }
+  #qr svg { width: 100%; height: auto; display: block; }
+  #join .scan { font-size: 1.5vw; margin: 1.5vh 0 .5vh; }
+  #join .url { font-size: 1.9vw; font-weight: 700; word-break: break-all; margin: 0;
+               color: #fff; background: var(--bar); padding: .4em .5em; border-radius: .6vh; }
+  #manual-tag { display: none; margin-left: .6em; background: var(--accent); color: var(--ink); }
+  #manual-tag.on { display: inline-block; }
+  footer { font-size: 1.05vw; color: var(--muted); opacity: .8; }
+  footer.hidden { display: none; }
+  #banner { display: none; background: var(--warn); color: #fff; padding: 1vh 1.5vw; font-size: 1.4vw; border-radius: .6vh; margin-bottom: 1vh; }
+  #banner.show { display: block; }
+</style>
+</head>
+<body>
+<div id="slide">
+  <div id="banner" role="alert"></div>
+  <header>
+    <div><span id="state" class="pill closed">…</span><span id="manual-tag" class="pill">handen opgestoken</span>&nbsp; <span id="pos"></span></div>
+    <div id="conn">geen verbinding</div>
+  </header>
+  <main>
+    <section>
+      <h1 id="question"></h1>
+      <p id="kind"></p>
+      <div id="chart"></div>
+      <div id="avg"></div>
+      <div id="total"></div>
+    </section>
+    <aside id="join">
+      <div id="qr"></div>
+      <p class="scan">Scan met de camera van je smartphone<br>of surf naar</p>
+      <p class="url" id="shortUrl"></p>
+    </aside>
+  </main>
+  <footer id="help">← → vorige/volgende vraag · R resultaten tonen/verbergen · C stemming sluiten · O stemming (her)openen · N opnieuw beginnen · M aantallen intikken (handen opsteken) · D demo-stem · B zwart scherm · F volledig scherm · H deze hulp verbergen</footer>
+</div>
+<div id="black"></div>
+
+<!-- ============ INSTELLINGEN (pas dit aan) ============ -->
+<script type="application/json" id="poll-config">
+{
+  "relay": "https://ntfy.sh",
+  "kamer": "VERANDER-MIJ-lede-xxxxxxxx",
+  "stemUrl": "https://GEBRUIKER.github.io/stem/vote.html",
+  "korteUrl": "GEBRUIKER.github.io/stem",
+  "resultatenVerborgen": true
+}
+</script>
+
+<!-- ============ VRAGEN (pas dit aan) ============
+  JSON-formaat:
+  type: "enkel" (1 antwoord), "meer" (meerdere antwoorden), "schaal" (emoji/cijfers, toont gemiddelde),
+        "quiz" (1 antwoord, "juist" = nummer van het juiste antwoord, beginnend bij 0)
+  Je mag dit blok ook vervangen door het eenvoudige tekstformaat uit de intake, bv.:
+      POLL: Hoe vaak gebruik je je smartphone?
+      TYPE: één antwoord
+      - Elke dag
+      - Zelden
+  (TYPE: één antwoord | meerdere antwoorden | schaal | quiz;  bij quiz "(juist)" achter het goede antwoord)
+-->
+<script type="application/json" id="polls">
+[
+  { "id": "gebruik", "type": "enkel",
+    "vraag": "Hoe vaak gebruik je je smartphone?",
+    "opties": ["Elke dag", "Een paar keer per week", "Zelden", "Bijna nooit"] },
+
+  { "id": "apps", "type": "meer",
+    "vraag": "Welke apps gebruik je al?",
+    "opties": ["WhatsApp", "itsme", "Bank-app", "E-mail", "Facebook"] },
+
+  { "id": "gevoel", "type": "schaal",
+    "vraag": "Hoe zeker voel je je bij online bankieren?",
+    "opties": ["😟", "🙁", "😐", "🙂", "😀"] },
+
+  { "id": "phishing", "type": "quiz",
+    "vraag": "Je krijgt een sms van 'je bank' met een link. Wat doe je?",
+    "opties": ["Ik klik op de link", "Ik bel zelf naar de bank", "Ik stuur mijn kaartnummer"],
+    "juist": 1 }
+]
+</script>
+
+<script src="qrcode.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  // ---------- configuratie inlezen ----------
+  var CFG = JSON.parse(document.getElementById('poll-config').textContent);
+  var POLLS = parsePolls(document.getElementById('polls').textContent);
+  var RELAY = String(CFG.relay || 'https://ntfy.sh').replace(/\/+$/, '');
+  var ROOM = String(CFG.kamer || '');
+  var T_STATE = ROOM + '-s';   // kanaal: presentator -> telefoons (actieve vraag)
+  var T_VOTES = ROOM + '-v';   // kanaal: telefoons -> presentator (stemmen)
+  var MAX_VOTES = 300;         // plafond per vraag, beperkt schade bij spam
+  var TOKEN_RE = /^[a-z0-9]{8,40}$/;
+  var TYPES = { enkel: 'Kies één antwoord', meer: 'Meerdere antwoorden mogelijk',
+                schaal: 'Kies wat het best past', quiz: 'Quiz – kies het juiste antwoord' };
+
+  // Vragen inlezen: JSON-lijst, of het tekstformaat "POLL: / TYPE: / - optie (juist)".
+  function parsePolls(text) {
+    text = String(text).trim();
+    if (text.charAt(0) === '[') return JSON.parse(text);
+    var map = { 'één antwoord': 'enkel', 'een antwoord': 'enkel', 'meerdere antwoorden': 'meer',
+                'schaal': 'schaal', 'quiz': 'quiz', 'woordwolk': 'woordwolk' };
+    var polls = [], p = null;
+    text.split(/\r?\n/).forEach(function (line) {
+      line = line.trim(); var m;
+      if ((m = line.match(/^POLL:\s*(.+)$/i))) {
+        p = { vraag: m[1], type: 'enkel', opties: [] }; polls.push(p);
+        p.id = m[1].toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || ('vraag' + polls.length);
+      } else if (p && (m = line.match(/^TYPE:\s*(.+)$/i))) {
+        p.type = map[m[1].trim().toLowerCase()] || m[1].trim();
+      } else if (p && (m = line.match(/^-\s*(.+)$/))) {
+        var o = m[1].replace(/\s*\(juist\)\s*$/i, '');
+        if (o !== m[1]) p.juist = p.opties.length;
+        p.opties.push(o);
+      }
+    });
+    return polls;
+  }
+
+  var $ = function (id) { return document.getElementById(id); };
+  function banner(msg) { $('banner').textContent = msg; $('banner').classList.toggle('show', !!msg); }
+
+  // ---------- definities controleren ----------
+  function checkConfig() {
+    var errs = [];
+    if (!/^[A-Za-z0-9_-]{12,60}$/.test(ROOM)) errs.push('"kamer" moet 12-60 tekens zijn (letters, cijfers, - of _).');
+    if (/VERANDER/i.test(ROOM)) errs.push('Kies eerst een eigen, moeilijk te raden "kamer"-code.');
+    var ids = {};
+    POLLS.forEach(function (p, i) {
+      var where = 'Vraag ' + (i + 1) + ': ';
+      if (!p.id || !/^[A-Za-z0-9_-]{1,30}$/.test(p.id)) errs.push(where + 'ongeldige "id".');
+      if (ids[p.id]) errs.push(where + 'dubbele id "' + p.id + '".');
+      ids[p.id] = true;
+      if (p.type === 'woordwolk') errs.push(where + 'woordwolk zit nog niet in dit prototype.');
+      else if (!TYPES[p.type]) errs.push(where + 'type moet enkel, meer, schaal of quiz zijn.');
+      if (!Array.isArray(p.opties) || p.opties.length < 2 || p.opties.length > 8) errs.push(where + '2 tot 8 opties nodig.');
+      if (p.type === 'quiz' && !(Number.isInteger(p.juist) && p.juist >= 0 && p.juist < (p.opties || []).length))
+        errs.push(where + '"juist" ontbreekt of is ongeldig.');
+    });
+    return errs;
+  }
+
+  // ---------- toestand per vraag (bewaard in localStorage, overleeft herladen) ----------
+  function key(p) { return 'peiling:' + ROOM + ':' + p.id; }
+  function getState(p) { try { return JSON.parse(localStorage.getItem(key(p))); } catch (e) { return null; } }
+  function saveState(p, st) { try { localStorage.setItem(key(p), JSON.stringify(st)); } catch (e) { /* ok */ } }
+  function newRunId() {
+    var a = new Uint8Array(6); crypto.getRandomValues(a);
+    return Array.prototype.map.call(a, function (b) { return (b % 36).toString(36); }).join('');
+  }
+  var votes = {};                       // run -> Map(toestel-token -> [keuzes])
+  function votesFor(run) { return votes[run] || (votes[run] = new Map()); }
+
+  // ---------- relay (ntfy) ----------
+  var lastPublished = '';
+  function publishState(p, st) {
+    // Let op: het juiste quizantwoord wordt NIET meegestuurd.
+    var msg = { k: 'vraag', p: p.id, r: st.run, open: !!st.open, type: p.type, vraag: p.vraag, opties: p.opties };
+    var body = JSON.stringify(msg);
+    if (body === lastPublished) return;
+    lastPublished = body;
+    fetch(RELAY + '/' + T_STATE, { method: 'POST', body: body })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); banner(''); })
+      .catch(function (e) {
+        lastPublished = '';
+        banner('Kon de vraag niet doorsturen (' + e.message + '). Druk O om opnieuw te proberen.');
+      });
+  }
+
+  var es = null;
+  function connect() {
+    if (es) es.close();
+    // since=all: na herladen worden de stemmen van de laatste uren opnieuw ingelezen (ntfy bewaart ±12 u).
+    es = new EventSource(RELAY + '/' + T_VOTES + '/sse?since=all');
+    es.onopen = function () { setConn(true); };
+    es.onerror = function () { setConn(false); };      // EventSource probeert zelf opnieuw te verbinden
+    es.onmessage = function (e) {
+      var m; try { m = JSON.parse(e.data); } catch (x) { return; }
+      if (m && m.event === 'message') handleVote(m.message, m.time);
+    };
+  }
+  function setConn(on) {
+    $('conn').classList.toggle('on', on);
+    $('conn').textContent = on ? 'verbonden' : 'geen verbinding – opnieuw proberen…';
+  }
+
+  // ---------- stemmen valideren en tellen ----------
+  function validChoices(p, c) {
+    if (!Array.isArray(c) || c.length === 0) return null;
+    var seen = {};
+    for (var i = 0; i < c.length; i++) {
+      var n = c[i];
+      if (!Number.isInteger(n) || n < 0 || n >= p.opties.length || seen[n]) return null;
+      seen[n] = true;
+    }
+    if (p.type !== 'meer' && c.length !== 1) return null;
+    return c.slice();
+  }
+  function handleVote(text, serverTime) {
+    var v; try { v = JSON.parse(text); } catch (x) { return; }
+    if (!v || v.k !== 'stem' || typeof v.p !== 'string') return;
+    var p = null;
+    for (var i = 0; i < POLLS.length; i++) if (POLLS[i].id === v.p) p = POLLS[i];
+    if (!p) return;
+    var st = getState(p);
+    if (!st || v.r !== st.run) return;                       // oude sessie of onbekende ronde
+    if (!st.open) {                                          // gesloten: enkel stemmen van vóór het sluiten
+      if (!st.closedAt || !serverTime || serverTime * 1000 > st.closedAt + 3000) return;
+    }
+    if (typeof v.d !== 'string' || !TOKEN_RE.test(v.d)) return;
+    var c = validChoices(p, v.c); if (!c) return;
+    var m = votesFor(st.run);
+    if (!m.has(v.d) && m.size >= MAX_VOTES) return;
+    m.set(v.d, c);                                           // 1 stem per toestel; laatste telt
+    if (p === POLLS[cur]) update();
+  }
+
+  // ---------- acties van de presentator ----------
+  var cur = 0;
+  function openPoll(p, fresh) {
+    var st = getState(p);
+    if (fresh || !st) st = { run: newRunId(), revealed: !CFG.resultatenVerborgen && p.type !== 'quiz' };
+    st.open = true; delete st.closedAt;
+    saveState(p, st); publishState(p, st); build();
+  }
+  function closePoll(p) {
+    var st = getState(p); if (!st || !st.open) return;
+    st.open = false; st.closedAt = Date.now();
+    saveState(p, st); publishState(p, st); update();
+  }
+  function show(i, first) {
+    i = Math.max(0, Math.min(POLLS.length - 1, i));
+    if (i === cur && !first) return;
+    if (!first) closePoll(POLLS[cur]);                       // één actieve vraag tegelijk
+    cur = i;
+    var p = POLLS[cur], st = getState(p);
+    if (!st) openPoll(p, false);                             // eerste keer: automatisch openen
+    else { publishState(p, st); build(); }
+  }
+
+  // ---------- weergave ----------
+  function build() {
+    var p = POLLS[cur];
+    $('question').textContent = p.vraag;
+    $('kind').textContent = TYPES[p.type];
+    $('pos').textContent = 'Vraag ' + (cur + 1) + ' / ' + POLLS.length;
+    var chart = $('chart'); chart.innerHTML = '';
+    p.opties.forEach(function (o) {
+      var row = document.createElement('div'); row.className = 'row';
+      var lab = document.createElement('div'); lab.className = 'label' + (p.type === 'schaal' ? ' emoji' : ''); lab.textContent = o;
+      var tr = document.createElement('div'); tr.className = 'track';
+      var fi = document.createElement('div'); fi.className = 'fill'; tr.appendChild(fi);
+      var val = document.createElement('div'); val.className = 'value';
+      row.appendChild(lab); row.appendChild(tr); row.appendChild(val); chart.appendChild(row);
+    });
+    update();
+  }
+  function update() {
+    var p = POLLS[cur], st = getState(p) || {};
+    var m = votesFor(st.run || '-');
+    var counts = p.opties.map(function () { return 0; });
+    var people;
+    if (Array.isArray(st.manual)) {                         // fallback: handen opgestoken, ingetikt met M
+      counts = p.opties.map(function (_, i) { return st.manual[i] || 0; });
+      people = counts.reduce(function (a, b) { return a + b; }, 0);
+    } else {
+      m.forEach(function (c) { c.forEach(function (n) { counts[n]++; }); });
+      people = m.size;
+    }
+    $('manual-tag').classList.toggle('on', Array.isArray(st.manual));
+    var max = Math.max.apply(null, counts.concat([1]));
+    var shown = !!st.revealed;
+
+    $('state').textContent = st.open ? 'Stemmen is open' : 'Stemming gesloten';
+    $('state').className = 'pill ' + (st.open ? 'open' : 'closed');
+    $('total').textContent = people + (people === 1 ? ' persoon heeft' : ' personen hebben') + ' gestemd'
+      + (shown ? '' : ' – de resultaten volgen straks');
+
+    var rows = $('chart').children;
+    for (var i = 0; i < rows.length; i++) {
+      var pct = people ? Math.round(100 * counts[i] / people) : 0;
+      rows[i].querySelector('.fill').style.width = shown ? (100 * counts[i] / max) + '%' : '0%';
+      rows[i].querySelector('.value').textContent = shown ? counts[i] + ' (' + pct + '%)' : '';
+      var isQuiz = p.type === 'quiz' && shown;
+      rows[i].classList.toggle('correct', isQuiz && i === p.juist);
+      rows[i].classList.toggle('wrong', isQuiz && i !== p.juist);
+    }
+    if (p.type === 'schaal' && shown && people) {
+      var sum = 0; counts.forEach(function (c, i) { sum += c * (i + 1); });
+      $('avg').textContent = 'Gemiddelde: ' + (sum / people).toFixed(1).replace('.', ',') + ' op ' + p.opties.length;
+    } else $('avg').textContent = '';
+  }
+
+  function drawQr() {
+    var url = CFG.stemUrl + '#r=' + encodeURIComponent(ROOM);
+    var qr = qrcode(0, 'M'); qr.addData(url); qr.make();
+    $('qr').innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true, alt: 'QR-code naar de stempagina' });
+    $('shortUrl').textContent = CFG.korteUrl || CFG.stemUrl;
+  }
+
+  // ---------- toetsenbord (ook presentatie-clickers: PageUp/PageDown) ----------
+  document.addEventListener('keydown', function (e) {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    var p = POLLS[cur], st = getState(p);
+    switch (e.key) {
+      case 'ArrowRight': case 'PageDown': case ' ': show(cur + 1); break;
+      case 'ArrowLeft': case 'PageUp': show(cur - 1); break;
+      case 'r': case 'R': if (st) { st.revealed = !st.revealed; saveState(p, st); update(); } break;
+      case 'c': case 'C': closePoll(p); break;
+      case 'o': case 'O': lastPublished = ''; openPoll(p, false); break;
+      case 'n': case 'N': if (confirm('Alle stemmen voor deze vraag wissen en opnieuw beginnen?')) openPoll(p, true); break;
+      case 'd': case 'D':                                   // demo-stem, enkel lokaal (om te oefenen zonder gsm's)
+        if (st) {
+          var c = p.type === 'meer'
+            ? p.opties.map(function (_, i) { return i; }).filter(function () { return Math.random() < 0.4; })
+            : [Math.floor(Math.random() * p.opties.length)];
+          if (!c.length) c = [0];
+          votesFor(st.run).set('demo' + newRunId(), c); update();
+        }
+        break;
+      case 'm': case 'M':                                   // geen internet? handen tellen en intikken
+        if (st) {
+          var ans = prompt('Aantal handen per antwoord, gescheiden door komma\'s (' + p.opties.join(' / ') + ').\nLeeg laten = terug naar live stemmen.', '');
+          if (ans === null) break;
+          if (ans.trim() === '') delete st.manual;
+          else {
+            var nums = ans.split(/[,;\s]+/).map(function (x) { return Math.max(0, parseInt(x, 10) || 0); });
+            st.manual = p.opties.map(function (_, i) { return nums[i] || 0; });
+            st.revealed = true;
+          }
+          saveState(p, st); update();
+        }
+        break;
+      case 'b': case 'B': $('black').classList.toggle('on'); break;
+      case 'f': case 'F': if (!document.fullscreenElement) document.documentElement.requestFullscreen(); else document.exitFullscreen(); break;
+      case 'h': case 'H': $('help').classList.toggle('hidden'); break;
+      default: return;
+    }
+    e.preventDefault();
+  });
+
+  // ---------- start ----------
+  var errs = checkConfig();
+  if (errs.length) banner('Instellingen nakijken: ' + errs.join(' '));
+  if (!POLLS.length) { banner('Geen vragen gevonden in het blok "polls".'); return; }
+  POLLS.forEach(function (p, i) {                            // na herladen: andere open vragen lokaal sluiten
+    var st = getState(p);
+    if (i > 0 && st && st.open) { st.open = false; st.closedAt = Date.now(); saveState(p, st); }
+  });
+  drawQr();
+  connect();
+  show(0, true);
+})();
+</script>
+</body>
+</html>

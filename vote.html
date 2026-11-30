@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Stemmen – Digipunt Lede</title>
+<style>
+  :root { --petrol: #007A89; --geel: #F0C100; --ink: #1E1E1E; --ok: #15803d; --warn: #b91c1c; }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: #fff; color: var(--ink); font-size: 22px; line-height: 1.35;
+         font-family: "Atkinson Hyperlegible", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+  header { background: var(--petrol); color: #fff; padding: 14px 18px; font-size: 20px; font-weight: 700; }
+  main { padding: 18px; max-width: 560px; margin: 0 auto; }
+  h1 { font-size: 28px; line-height: 1.2; margin: 6px 0 6px; }
+  .hint { font-size: 19px; color: #374151; margin: 0 0 16px; }
+  .opt { display: block; width: 100%; min-height: 76px; margin: 0 0 14px; padding: 14px 18px;
+         font: inherit; font-size: 24px; font-weight: 700; text-align: left; color: var(--ink);
+         background: #fff; border: 3px solid var(--ink); border-radius: 14px; cursor: pointer; }
+  .opt.emoji { font-size: 44px; text-align: center; }
+  .opt[aria-pressed="true"] { background: var(--petrol); border-color: var(--petrol); color: #fff; }
+  .opt[aria-pressed="true"]::before { content: "✔ "; }
+  .send { display: block; width: 100%; min-height: 84px; margin-top: 8px; font: inherit; font-size: 26px; font-weight: 700;
+          background: var(--geel); color: var(--ink); border: 3px solid var(--ink); border-radius: 14px; cursor: pointer; }
+  .send:disabled { background: #e5e7eb; color: #6b7280; border-color: #9ca3af; }
+  .big { font-size: 30px; font-weight: 700; margin: 28px 0 10px; }
+  .msg { font-size: 22px; }
+  .err { color: var(--warn); font-weight: 700; min-height: 1.4em; margin-top: 12px; }
+  .center { text-align: center; }
+  .icon { font-size: 72px; margin-top: 24px; }
+  #conn { font-size: 16px; color: #6b7280; margin-top: 28px; text-align: center; }
+  #conn button { font: inherit; font-size: 16px; padding: 6px 12px; margin-left: 6px; }
+</style>
+</head>
+<body>
+<header>Digipunt Lede · Stemmen</header>
+<main>
+  <div id="view" aria-live="polite"></div>
+  <div id="conn"></div>
+</main>
+<script>
+(function () {
+  'use strict';
+  // ============ INSTELLINGEN ============
+  var RELAY = 'https://ntfy.sh';                 // zelfde relay als in de presentatie
+  var DEFAULT_KAMER = 'VERANDER-MIJ-lede-xxxxxxxx'; // zelfde "kamer" als in de presentatie (voor het korte webadres zonder QR)
+  // =====================================
+
+  var hashRoom = (location.hash.match(/[#&]r=([A-Za-z0-9_-]{1,60})/) || [])[1];
+  var ROOM = hashRoom || DEFAULT_KAMER;
+  var T_STATE = ROOM + '-s', T_VOTES = ROOM + '-v';
+  var view = document.getElementById('view'), conn = document.getElementById('conn');
+
+  // ---- anoniem toestel-token (geen persoonsgegevens) ----
+  function rnd(n) {
+    var a = new Uint8Array(n); crypto.getRandomValues(a);
+    return Array.prototype.map.call(a, function (b) { return (b % 36).toString(36); }).join('');
+  }
+  var store = {
+    get: function (k) { try { return localStorage.getItem(k); } catch (e) { return store.mem[k] || null; } },
+    set: function (k, v) { try { localStorage.setItem(k, v); } catch (e) { store.mem[k] = v; } },
+    mem: {}
+  };
+  var TOKEN = store.get('peiling-toestel');
+  if (!TOKEN || !/^[a-z0-9]{8,40}$/.test(TOKEN)) { TOKEN = rnd(16); store.set('peiling-toestel', TOKEN); }
+
+  var state = null;       // laatst ontvangen vraag van de presentator
+  var picked = [];        // huidige selectie
+  var sending = false, errText = '';
+
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function votedKey() { return 'peiling-gestemd:' + ROOM + ':' + state.r; }
+
+  function render() {
+    view.innerHTML = '';
+    if (!state) {
+      view.appendChild(el('div', 'icon center', '⏳'));
+      view.appendChild(el('p', 'big center', 'Welkom!'));
+      view.appendChild(el('p', 'msg center', 'Wacht even. De vraag verschijnt hier vanzelf zodra ze op het grote scherm staat.'));
+      return;
+    }
+    var mine = store.get(votedKey());
+    if (mine) {
+      var opts = []; try { opts = JSON.parse(mine).map(function (i) { return state.opties[i]; }); } catch (e) {}
+      view.appendChild(el('div', 'icon center', '✅'));
+      view.appendChild(el('p', 'big center', 'Bedankt!'));
+      view.appendChild(el('p', 'msg center', 'Je antwoord is ontvangen' + (opts.length ? ': ' + opts.join(', ') : '') + '.'));
+      view.appendChild(el('p', 'msg center', 'Kijk naar het grote scherm. De volgende vraag verschijnt hier vanzelf.'));
+      return;
+    }
+    if (!state.open) {
+      view.appendChild(el('div', 'icon center', '🔒'));
+      view.appendChild(el('p', 'big center', 'De stemming is gesloten.'));
+      view.appendChild(el('p', 'msg center', 'Kijk naar het grote scherm. De volgende vraag verschijnt hier vanzelf.'));
+      return;
+    }
+    view.appendChild(el('h1', null, state.vraag));
+    var multi = state.type === 'meer';
+    view.appendChild(el('p', 'hint', multi ? 'Tik op alles wat past. Tik daarna op "Verstuur".'
+                                         : 'Tik op je antwoord. Tik daarna op "Verstuur".'));
+    state.opties.forEach(function (o, i) {
+      var b = el('button', 'opt' + (state.type === 'schaal' ? ' emoji' : ''), o);
+      b.type = 'button';
+      b.setAttribute('aria-pressed', picked.indexOf(i) >= 0 ? 'true' : 'false');
+      b.onclick = function () {
+        if (multi) { var k = picked.indexOf(i); if (k >= 0) picked.splice(k, 1); else picked.push(i); }
+        else picked = [i];
+        errText = ''; render();
+      };
+      view.appendChild(b);
+    });
+    var s = el('button', 'send', sending ? 'Bezig met versturen…' : 'Verstuur');
+    s.type = 'button'; s.disabled = sending || picked.length === 0; s.onclick = send;
+    view.appendChild(s);
+    view.appendChild(el('p', 'err', errText));
+  }
+
+  function send() {
+    if (!state || !picked.length || sending) return;
+    sending = true; errText = ''; render();
+    var body = JSON.stringify({ k: 'stem', p: state.p, r: state.r, d: TOKEN, c: picked.slice().sort() });
+    // Gewone POST met tekst-body: geen CORS-preflight nodig.
+    fetch(RELAY + '/' + T_VOTES, { method: 'POST', body: body })
+      .then(function (r) {
+        if (r.status === 429) throw new Error('druk');
+        if (!r.ok) throw new Error('fout');
+        store.set(votedKey(), JSON.stringify(picked));
+      })
+      .catch(function (e) {
+        errText = e.message === 'druk' ? 'Het is even druk. Wacht 10 seconden en tik opnieuw op "Verstuur".'
+                                       : 'Dat lukte niet. Controleer je internet en tik opnieuw op "Verstuur".';
+      })
+      .then(function () { sending = false; render(); });
+  }
+
+  // ---- live de actieve vraag volgen (1 verbinding per toestel) ----
+  var es = null;
+  function connect() {
+    if (!('EventSource' in window)) { conn.textContent = 'Deze browser is te oud. Probeer Chrome of Safari.'; return; }
+    if (es) es.close();
+    es = new EventSource(RELAY + '/' + T_STATE + '/sse?since=latest');
+    es.onopen = function () { conn.textContent = ''; };
+    es.onerror = function () { setConnMsg(); };
+    es.onmessage = function (e) {
+      var m, s; try { m = JSON.parse(e.data); s = JSON.parse(m.message); } catch (x) { return; }
+      if (!s || s.k !== 'vraag' || !Array.isArray(s.opties) || typeof s.vraag !== 'string') return;
+      if (!state || state.r !== s.r) picked = [];
+      state = s; errText = ''; render();
+    };
+  }
+  function setConnMsg() {
+    conn.textContent = 'Verbinding wordt hersteld… ';
+    var b = el('button', null, 'Vernieuwen'); b.onclick = function () { location.reload(); };
+    conn.appendChild(b);
+  }
+  // Telefoons zetten de verbinding soms stil in slaapstand: bij terugkeren opnieuw verbinden.
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && (!es || es.readyState === 2)) connect();
+  });
+
+  render();
+  connect();
+})();
+</script>
+</body>
+</html>
